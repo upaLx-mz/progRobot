@@ -1,47 +1,91 @@
-#include<Arduino.h>
+#include <Arduino.h>
 #include <AccelStepper.h>
+#include <MultiStepper.h>
 
-// Pines del Eje X en RAMPS 1.6
-#define X_STEP_PIN   54
-#define X_DIR_PIN    55
-#define X_ENABLE_PIN 38
+// ==========================================
+// 1. DEFINICIÓN DE PINES (RAMPS 1.6)
+// ==========================================
+// Motor 1 -> Socket X (theta1)
+#define M1_STEP   54
+#define M1_DIR    55
+#define M1_ENABLE 38
 
-// Pin del LED integrado en Arduino Mega (para confirmar recepción visualmente)
-#define LED_PIN      13
+// Motor 2 -> Socket Y (theta2)
+#define M2_STEP   60
+#define M2_DIR    61
+#define M2_ENABLE 56
 
-// Configuración mecánica del motor NEMA 17 (200 pasos nativos)
-// Ajusta MICROSTEPPING según los jumpers en la RAMPS (1, 2, 4, 8, 16 o 32)
-const float PASOS_MOTOR   = 200.0;
-const float MICROSTEPPING = 16.0;  // 16 = jumper solo en MS3 (3200 pasos/vuelta)
-const float RELACION_REDUCCION = 1.0; // Cámbialo si usas poleas/engranes (ej. 3.0)
+// Motor 3 -> Socket E0 (theta3)
+#define M3_STEP   26
+#define M3_DIR    28
+#define M3_ENABLE 24
 
-const float PASOS_POR_GRADO = (PASOS_MOTOR * MICROSTEPPING * RELACION_REDUCCION) / 360.0;
+// Motor 4 -> Socket E1 (theta4)
+#define M4_STEP   36
+#define M4_DIR    34
+#define M4_ENABLE 30
 
-// Instancia del motor en modo DRIVER (STEP, DIR)
-AccelStepper motor1(AccelStepper::DRIVER, X_STEP_PIN, X_DIR_PIN);
+#define LED_PIN   13
 
+// ==========================================
+// 2. CONFIGURACIÓN MECÁNICA POR EJE
+// ==========================================
+const float PASOS_MOTOR = 200.0; // NEMA 17 estándar (1.8° por paso)
+
+// Micropasos configurados con jumpers debajo de cada DRV8825 (1, 2, 4, 8, 16 o 32)
+const float MICROSTEP[4] = {16.0, 16.0, 16.0, 16.0};
+
+// Relación de reducción mecánica de cada eje (Ej. 1.0 directo, 3.0 si tienes polea 20T->60T)
+const float REDUCCION[4] = {1.0, 1.0, 1.0, 1.0};
+
+// Invertir sentido de giro si algún motor gira al revés respecto a la gráfica 3D
+const bool INVERTIR_DIR[4] = {false, false, false, false};
+
+// Velocidad máxima en pasos/segundo por eje (MultiStepper escala los demás proporcionalmente)
+const float VEL_MAX[4] = {2000.0, 2000.0, 2000.0, 2000.0};
+
+float pasosPorGrado[4];
+
+// ==========================================
+// 3. INSTANCIAS DE MOTORES
+// ==========================================
+AccelStepper motor1(AccelStepper::DRIVER, M1_STEP, M1_DIR);
+AccelStepper motor2(AccelStepper::DRIVER, M2_STEP, M2_DIR);
+AccelStepper motor3(AccelStepper::DRIVER, M3_STEP, M3_DIR);
+AccelStepper motor4(AccelStepper::DRIVER, M4_STEP, M4_DIR);
+
+MultiStepper grupoMotores;
 String bufferSerial = "";
 
 void procesarComando(String cmd);
+void configurarMotor(AccelStepper &m, int idx, int pinEnable);
 
 void setup() {
-  Serial.begin(115200); // Asegúrate que coincida con los baudios de tu serial_comm.py
+  Serial.begin(115200);
   pinMode(LED_PIN, OUTPUT);
 
-  // Configurar pin ENABLE (en DRV8825 se activa en LOW)
-  motor1.setEnablePin(X_ENABLE_PIN);
-  motor1.setPinsInverted(false, false, true); // Invertir solo ENABLE
-  motor1.enableOutputs();
+  // Calcular factor de conversión (pasos por grado) para cada eje
+  for (int i = 0; i < 4; i++) {
+    pasosPorGrado[i] = (PASOS_MOTOR * MICROSTEP[i] * REDUCCION[i]) / 360.0;
+  }
 
-  // Velocidad y aceleración suave para pruebas
-  motor1.setMaxSpeed(2000.0);     // Pasos por segundo
-  motor1.setAcceleration(1000.0); // Pasos por segundo^2
+  // Configurar los 4 drivers DRV8825
+  configurarMotor(motor1, 0, M1_ENABLE);
+  configurarMotor(motor2, 1, M2_ENABLE);
+  configurarMotor(motor3, 2, M3_ENABLE);
+  configurarMotor(motor4, 3, M4_ENABLE);
 
-  Serial.println("RAMPS 1.6 Lista esperando comandos A:t1,t2,t3,t4");
+  // Registrar los 4 motores en el controlador sincronizado
+  grupoMotores.addStepper(motor1);
+  grupoMotores.addStepper(motor2);
+  grupoMotores.addStepper(motor3);
+  grupoMotores.addStepper(motor4);
+
+  Serial.println("RAMPS 1.6 4-DOF (X, Y, E0, E1) Lista.");
 }
 
 void loop() {
-  // 1. Leer datos entrantes desde Python sin bloquear el movimiento del motor
+  // Lectura serial no bloqueante
   while (Serial.available() > 0) {
     char c = (char)Serial.read();
     if (c == '\n') {
@@ -52,38 +96,77 @@ void loop() {
     }
   }
 
-  // 2. Ejecutar los pasos pendientes hacia la posición objetivo
-  motor1.run();
+  // Ejecuta los pasos de los 4 motores de forma sincronizada
+  grupoMotores.run();
+}
+
+void configurarMotor(AccelStepper &m, int idx, int pinEnable) {
+  m.setEnablePin(pinEnable);
+  // setPinsInverted(directionInvert, stepInvert, enableInvert) -> DRV8825 habilita en LOW
+  m.setPinsInverted(INVERTIR_DIR[idx], false, true);
+  m.enableOutputs();
+  m.setMaxSpeed(VEL_MAX[idx]);
 }
 
 void procesarComando(String cmd) {
   cmd.trim();
 
-  // Verificar protocolo "A:t1,t2,t3,t4"
   if (cmd.startsWith("A:")) {
-    digitalWrite(LED_PIN, !digitalRead(LED_PIN)); // Parpadea LED al recibir dato válido
+    digitalWrite(LED_PIN, !digitalRead(LED_PIN));
 
-    String datos = cmd.substring(2); // Quitar "A:"
-    int coma1 = datos.indexOf(',');
+    String datos = cmd.substring(2);
+    float angulos[4] = {0.0, 0.0, 0.0, 0.0};
+    long posicionesObjetivo[4];
 
-    if (coma1 > 0) {
-      // Extraer el primer ángulo (theta1)
-      float theta1 = datos.substring(0, coma1).toFloat();
-
-      // Convertir grados a pasos absolutos y fijar objetivo
-      long pasosObjetivo = lround(theta1 * PASOS_POR_GRADO);
-      motor1.moveTo(pasosObjetivo);
-
-      // Confirmar por serial (útil para depurar en Python)
-      Serial.print("OK -> Theta1: ");
-      Serial.print(theta1);
-      Serial.print(" deg | Pasos: ");
-      Serial.println(pasosObjetivo);
+    // Extraer los 4 ángulos separados por coma
+    int inicio = 0;
+    for (int i = 0; i < 4; i++) {
+      int coma = datos.indexOf(',', inicio);
+      if (coma == -1) {
+        angulos[i] = datos.substring(inicio).toFloat();
+        break;
+      } else {
+        angulos[i] = datos.substring(inicio, coma).toFloat();
+        inicio = coma + 1;
+      }
     }
+
+    // Convertir cada ángulo a pasos absolutos
+    for (int i = 0; i < 4; i++) {
+      posicionesObjetivo[i] = lround(angulos[i] * pasosPorGrado[i]);
+    }
+
+    // Enviar objetivos sincronizados a MultiStepper
+    grupoMotores.moveTo(posicionesObjetivo);
+
+    Serial.print("OK -> ");
+    Serial.print(angulos[0]); Serial.print(", ");
+    Serial.print(angulos[1]); Serial.print(", ");
+    Serial.print(angulos[2]); Serial.print(", ");
+    Serial.println(angulos[3]);
   }
   else if (cmd == "CAL") {
-    // Rutina simulada de calibración para probar el botón Calibrar
+    // Pone el cero lógico actual en los 4 ejes
     motor1.setCurrentPosition(0);
+    motor2.setCurrentPosition(0);
+    motor3.setCurrentPosition(0);
+    motor4.setCurrentPosition(0);
     Serial.println("CAL_OK");
+  }
+  else if (cmd == "FREE") {
+    // Comando extra opcional: libera los motores para mover el brazo a mano
+    motor1.disableOutputs();
+    motor2.disableOutputs();
+    motor3.disableOutputs();
+    motor4.disableOutputs();
+    Serial.println("MOTORES_LIBRES");
+  }
+  else if (cmd == "LOCK") {
+    // Vuelve a energizar y bloquear las bobinas
+    motor1.enableOutputs();
+    motor2.enableOutputs();
+    motor3.enableOutputs();
+    motor4.enableOutputs();
+    Serial.println("MOTORES_BLOQUEADOS");
   }
 }
