@@ -146,6 +146,12 @@ void procesarComando(String cmd) {
     Serial.println(angulos[3]);
   }
   else if (cmd == "CAL") {
+    // Energizar los 4 motores 
+    motor1.enableOutputs();
+    motor2.enableOutputs();
+    motor3.enableOutputs();
+    motor4.enableOutputs();
+
     // Pone el cero lógico actual en los 4 ejes
     motor1.setCurrentPosition(0);
     motor2.setCurrentPosition(0);
@@ -160,13 +166,5 @@ void procesarComando(String cmd) {
     motor3.disableOutputs();
     motor4.disableOutputs();
     Serial.println("MOTORES_LIBRES");
-  }
-  else if (cmd == "LOCK") {
-    // Vuelve a energizar y bloquear las bobinas
-    motor1.enableOutputs();
-    motor2.enableOutputs();
-    motor3.enableOutputs();
-    motor4.enableOutputs();
-    Serial.println("MOTORES_BLOQUEADOS");
   }
 }
