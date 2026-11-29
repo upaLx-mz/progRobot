@@ -33,10 +33,10 @@
 const float PASOS_MOTOR = 200.0; // NEMA 17 estándar (1.8° por paso)
 
 // Micropasos configurados con jumpers debajo de cada DRV8825 (1, 2, 4, 8, 16 o 32)
-const float MICROSTEP[4] = {16.0, 16.0, 16.0, 16.0};
+const float MICROSTEP[4] = {32.0, 4.0, 16.0, 16.0};
 
 // Relación de reducción mecánica de cada eje (Ej. 1.0 directo, 3.0 si tienes polea 20T->60T)
-const float REDUCCION[4] = {1.0, 1.0, 1.0, 1.0};
+const float REDUCCION[4] = {4.0, 5.0, 1.0, 1.0};
 
 // Invertir sentido de giro si algún motor gira al revés respecto a la gráfica 3D
 const bool INVERTIR_DIR[4] = {false, false, false, false};
@@ -145,22 +145,51 @@ void procesarComando(String cmd) {
     Serial.print(angulos[2]); Serial.print(", ");
     Serial.println(angulos[3]);
   }
-  else if (cmd == "CAL") {
-    // Energizar los 4 motores 
+  else if (cmd.startsWith("CAL:")) {
+    String datos = cmd.substring(4);
+    float angCal[4] = {0.0, 0.0, 0.0, 0.0};
+
+    // Extraer los 4 ángulos reales de la postura de calibración (ej. CAL:0.0,-90.0,0.0,0.0)
+    int inicio = 0;
+    for (int i = 0; i < 4; i++) {
+      int coma = datos.indexOf(',', inicio);
+      if (coma == -1) {
+        angCal[i] = datos.substring(inicio).toFloat();
+        break;
+      } else {
+        angCal[i] = datos.substring(inicio, coma).toFloat();
+        inicio = coma + 1;
+      }
+    }
+
+    // Energizar y bloquear los 4 motores
     motor1.enableOutputs();
     motor2.enableOutputs();
     motor3.enableOutputs();
     motor4.enableOutputs();
 
-    // Pone el cero lógico actual en los 4 ejes
-    motor1.setCurrentPosition(0);
-    motor2.setCurrentPosition(0);
-    motor3.setCurrentPosition(0);
-    motor4.setCurrentPosition(0);
-    Serial.println("CAL_OK");
+    // Fijar la posición actual en los pasos equivalentes a los ángulos DH reales
+    motor1.setCurrentPosition(lround(angCal[0] * pasosPorGrado[0]));
+    motor2.setCurrentPosition(lround(angCal[1] * pasosPorGrado[1]));
+    motor3.setCurrentPosition(lround(angCal[2] * pasosPorGrado[2]));
+    motor4.setCurrentPosition(lround(angCal[3] * pasosPorGrado[3]));
+
+    Serial.print("CAL_OK -> ");
+    Serial.print(angCal[0]); Serial.print(", ");
+    Serial.print(angCal[1]); Serial.print(", ");
+    Serial.print(angCal[2]); Serial.print(", ");
+    Serial.println(angCal[3]);
+  }
+  else if (cmd == "LOCK") {
+    // Re-energiza los motores si se canceló la calibración, conservando su posición previa
+    motor1.enableOutputs();
+    motor2.enableOutputs();
+    motor3.enableOutputs();
+    motor4.enableOutputs();
+    Serial.println("MOTORES_BLOQUEADOS");
   }
   else if (cmd == "FREE") {
-    // Comando extra opcional: libera los motores para mover el brazo a mano
+    // Libera los motores para mover el brazo a mano
     motor1.disableOutputs();
     motor2.disableOutputs();
     motor3.disableOutputs();
