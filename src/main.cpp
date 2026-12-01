@@ -5,44 +5,49 @@
 // ==========================================
 // 1. DEFINICIÓN DE PINES (RAMPS 1.6)
 // ==========================================
-// Motor 1 -> Socket X (theta1)
+// Motor 1 -> Socket X (theta1) - NEMA 17 + DRV8825
 #define M1_STEP   54
 #define M1_DIR    55
 #define M1_ENABLE 38
 
-// Motor 2 -> Socket Y (theta2)
+// Motor 2 -> Socket Y (theta2) - NEMA 17 + DRV8825
 #define M2_STEP   60
 #define M2_DIR    61
 #define M2_ENABLE 56
 
-// Motor 3 -> Socket E0 (theta3)
+// Motor 3 -> Socket E0 (theta3) - NEMA 17 + DRV8825
 #define M3_STEP   26
 #define M3_DIR    28
 #define M3_ENABLE 24
 
-// Motor 4 -> Socket E1 (theta4)
-#define M4_STEP   36
-#define M4_DIR    34
-#define M4_ENABLE 30
+// Motor 4 -> AUX-2 (theta4) - 28BYJ-48 + ULN2003
+#define M4_IN1    40
+#define M4_IN2    42
+#define M4_IN3    43
+#define M4_IN4    44
 
 #define LED_PIN   13
 
 // ==========================================
 // 2. CONFIGURACIÓN MECÁNICA POR EJE
 // ==========================================
-const float PASOS_MOTOR = 200.0; // NEMA 17 estándar (1.8° por paso)
-
-// Micropasos configurados con jumpers debajo de cada DRV8825 (1, 2, 4, 8, 16 o 32)
-const float MICROSTEP[4] = {32.0, 4.0, 16.0, 16.0};
-
-// Relación de reducción mecánica de cada eje (Ej. 1.0 directo, 3.0 si tienes polea 20T->60T)
-const float REDUCCION[4] = {4.0, 5.0, 1.0, 1.0};
+// Pasos totales para dar 1 vuelta completa (360°) en el eje de salida:
+// - Eje 1: 200 * 32 microsteps * 6.3991 reducción = 40954.24
+// - Eje 2: 200 * 4  microsteps * 5.0    reducción = 4000.0
+// - Eje 3: 200 * 16 microsteps * 1.0    reducción = 3200.0
+// - Eje 4: 4076.0 pasos en modo HALF4WIRE (o 2038.0 si usas FULL4WIRE) * reducción externa
+const float PASOS_POR_VUELTA[4] = {
+  200.0 * 32.0 * 6.3991,
+  200.0 * 4.0  * 5.0,
+  200.0 * 16.0 * 1.0,
+  4076.0 * 1.0
+};
 
 // Invertir sentido de giro si algún motor gira al revés respecto a la gráfica 3D
 const bool INVERTIR_DIR[4] = {false, false, false, false};
 
-// Velocidad máxima en pasos/segundo por eje (MultiStepper escala los demás proporcionalmente)
-const float VEL_MAX[4] = {2000.0, 2000.0, 2000.0, 2000.0};
+// Velocidad máxima en pasos/segundo por eje (el 28BYJ-48 trabaja óptimo en 450-550)
+const float VEL_MAX[4] = {2500.0, 1000.0, 700.0, 500.0};
 
 float pasosPorGrado[4];
 
@@ -52,13 +57,15 @@ float pasosPorGrado[4];
 AccelStepper motor1(AccelStepper::DRIVER, M1_STEP, M1_DIR);
 AccelStepper motor2(AccelStepper::DRIVER, M2_STEP, M2_DIR);
 AccelStepper motor3(AccelStepper::DRIVER, M3_STEP, M3_DIR);
-AccelStepper motor4(AccelStepper::DRIVER, M4_STEP, M4_DIR);
+
+// IMPORTANTE: En AccelStepper con ULN2003 el orden debe ser IN1, IN3, IN2, IN4
+AccelStepper motor4(AccelStepper::HALF4WIRE, M4_IN1, M4_IN3, M4_IN2, M4_IN4);
 
 MultiStepper grupoMotores;
 String bufferSerial = "";
 
 void procesarComando(String cmd);
-void configurarMotor(AccelStepper &m, int idx, int pinEnable);
+void configurarDriverDRV(AccelStepper &m, int idx, int pinEnable);
 
 void setup() {
   Serial.begin(115200);
@@ -66,14 +73,18 @@ void setup() {
 
   // Calcular factor de conversión (pasos por grado) para cada eje
   for (int i = 0; i < 4; i++) {
-    pasosPorGrado[i] = (PASOS_MOTOR * MICROSTEP[i] * REDUCCION[i]) / 360.0;
+    pasosPorGrado[i] = PASOS_POR_VUELTA[i] / 360.0;
   }
 
-  // Configurar los 4 drivers DRV8825
-  configurarMotor(motor1, 0, M1_ENABLE);
-  configurarMotor(motor2, 1, M2_ENABLE);
-  configurarMotor(motor3, 2, M3_ENABLE);
-  configurarMotor(motor4, 3, M4_ENABLE);
+  // Configurar los 3 drivers DRV8825 (ejes 1, 2 y 3)
+  configurarDriverDRV(motor1, 0, M1_ENABLE);
+  configurarDriverDRV(motor2, 1, M2_ENABLE);
+  configurarDriverDRV(motor3, 2, M3_ENABLE);
+
+  // Configurar el 28BYJ-48 + ULN2003 (eje 4)
+  motor4.setMaxSpeed(VEL_MAX[3]);
+  motor4.setPinsInverted(INVERTIR_DIR[3], false, false);
+  motor4.enableOutputs();
 
   // Registrar los 4 motores en el controlador sincronizado
   grupoMotores.addStepper(motor1);
@@ -81,11 +92,10 @@ void setup() {
   grupoMotores.addStepper(motor3);
   grupoMotores.addStepper(motor4);
 
-  Serial.println("RAMPS 1.6 4-DOF (X, Y, E0, E1) Lista.");
+  Serial.println("RAMPS 1.6 4-DOF (3x NEMA17 + 1x 28BYJ-48) Lista.");
 }
 
 void loop() {
-  // Lectura serial no bloqueante
   while (Serial.available() > 0) {
     char c = (char)Serial.read();
     if (c == '\n') {
@@ -96,13 +106,12 @@ void loop() {
     }
   }
 
-  // Ejecuta los pasos de los 4 motores de forma sincronizada
   grupoMotores.run();
 }
 
-void configurarMotor(AccelStepper &m, int idx, int pinEnable) {
+void configurarDriverDRV(AccelStepper &m, int idx, int pinEnable) {
   m.setEnablePin(pinEnable);
-  // setPinsInverted(directionInvert, stepInvert, enableInvert) -> DRV8825 habilita en LOW
+  // DRV8825 habilita en LOW (enableInvert = true)
   m.setPinsInverted(INVERTIR_DIR[idx], false, true);
   m.enableOutputs();
   m.setMaxSpeed(VEL_MAX[idx]);
@@ -118,7 +127,6 @@ void procesarComando(String cmd) {
     float angulos[4] = {0.0, 0.0, 0.0, 0.0};
     long posicionesObjetivo[4];
 
-    // Extraer los 4 ángulos separados por coma
     int inicio = 0;
     for (int i = 0; i < 4; i++) {
       int coma = datos.indexOf(',', inicio);
@@ -131,12 +139,10 @@ void procesarComando(String cmd) {
       }
     }
 
-    // Convertir cada ángulo a pasos absolutos
     for (int i = 0; i < 4; i++) {
       posicionesObjetivo[i] = lround(angulos[i] * pasosPorGrado[i]);
     }
 
-    // Enviar objetivos sincronizados a MultiStepper
     grupoMotores.moveTo(posicionesObjetivo);
 
     Serial.print("OK -> ");
@@ -149,7 +155,6 @@ void procesarComando(String cmd) {
     String datos = cmd.substring(4);
     float angCal[4] = {0.0, 0.0, 0.0, 0.0};
 
-    // Extraer los 4 ángulos reales de la postura de calibración (ej. CAL:0.0,-90.0,0.0,0.0)
     int inicio = 0;
     for (int i = 0; i < 4; i++) {
       int coma = datos.indexOf(',', inicio);
@@ -162,13 +167,13 @@ void procesarComando(String cmd) {
       }
     }
 
-    // Energizar y bloquear los 4 motores
+    // Energizar y bloquear los 4 motores (incluye bobinas del ULN2003)
     motor1.enableOutputs();
     motor2.enableOutputs();
     motor3.enableOutputs();
     motor4.enableOutputs();
 
-    // Fijar la posición actual en los pasos equivalentes a los ángulos DH reales
+    // Fijar la posición actual en pasos equivalentes a los ángulos DH reales
     motor1.setCurrentPosition(lround(angCal[0] * pasosPorGrado[0]));
     motor2.setCurrentPosition(lround(angCal[1] * pasosPorGrado[1]));
     motor3.setCurrentPosition(lround(angCal[2] * pasosPorGrado[2]));
@@ -181,7 +186,6 @@ void procesarComando(String cmd) {
     Serial.println(angCal[3]);
   }
   else if (cmd == "LOCK") {
-    // Re-energiza los motores si se canceló la calibración, conservando su posición previa
     motor1.enableOutputs();
     motor2.enableOutputs();
     motor3.enableOutputs();
@@ -189,7 +193,7 @@ void procesarComando(String cmd) {
     Serial.println("MOTORES_BLOQUEADOS");
   }
   else if (cmd == "FREE") {
-    // Libera los motores para mover el brazo a mano
+    // Apaga DRV8825 y pone en LOW las 4 bobinas del ULN2003 para mover a mano
     motor1.disableOutputs();
     motor2.disableOutputs();
     motor3.disableOutputs();
